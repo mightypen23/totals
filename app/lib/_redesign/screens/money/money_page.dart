@@ -14,6 +14,7 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:totals/_redesign/theme/app_colors.dart';
 import 'package:totals/_redesign/widgets/category_filter_chip.dart';
+import 'package:totals/_redesign/widgets/daily_budget_plan_sheet.dart';
 import 'package:totals/constants/cash_constants.dart';
 import 'package:totals/data/all_banks_from_assets.dart';
 import 'package:totals/data/consts.dart';
@@ -31,6 +32,7 @@ import 'package:totals/services/account_sync_status_service.dart';
 import 'package:totals/services/bank_detection_service.dart';
 import 'package:totals/services/bank_statement_description_service.dart';
 import 'package:totals/services/bank_statement_pdf_service.dart';
+import 'package:totals/services/daily_budget_service.dart';
 import 'package:totals/services/fallback_sms_parser.dart';
 import 'package:totals/services/sms_config_service.dart';
 import 'package:totals/utils/app_date_format.dart';
@@ -153,7 +155,7 @@ _BankStatementGenerationStage _generationStageForPdf(
   }
 }
 
-enum _AnalyticsHeatmapMode { all, expense, income }
+enum _AnalyticsHeatmapMode { all, expense, income, budget }
 
 enum _AnalyticsHeatmapView { daily, monthly }
 
@@ -251,9 +253,16 @@ extension on _AnalyticsChartSection {
       this == _AnalyticsChartSection.expenseBubble ||
       this == _AnalyticsChartSection.pieChart;
 
-  int activeFilterCount(_AnalyticsHeatmapFilter filter) {
+  int activeFilterCount(
+    _AnalyticsHeatmapFilter filter, {
+    bool hasDailyBudgetPlan = false,
+  }) {
     var count = 0;
-    if (showsModeFilter && filter.mode != defaultFilterMode) count++;
+    final effectiveDefaultMode =
+        this == _AnalyticsChartSection.heatmap && hasDailyBudgetPlan
+            ? _AnalyticsHeatmapMode.budget
+            : defaultFilterMode;
+    if (showsModeFilter && filter.mode != effectiveDefaultMode) count++;
     if (showsPeriodFilter && filter.barPeriod != defaultBarChartPeriod) {
       count++;
     }
@@ -783,6 +792,7 @@ class RedesignMoneyPageState extends State<RedesignMoneyPage>
   int _analyticsBarChartOffset = 0;
   int _analyticsPieChartOffset = 0;
   DateTime? _analyticsHeatmapFocusMonth;
+  bool _hasExplicitHeatmapModeSelection = false;
   _AnalyticsChartSection _analyticsSelectedChartSection =
       _AnalyticsChartSection.heatmap;
   final AccountTransactionReparseService _accountTransactionReparseService =
@@ -818,6 +828,7 @@ class RedesignMoneyPageState extends State<RedesignMoneyPage>
   @override
   void initState() {
     super.initState();
+    unawaited(DailyBudgetService.instance.ensureLoaded());
     _subTabFadeController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 180),
@@ -1245,6 +1256,8 @@ class RedesignMoneyPageState extends State<RedesignMoneyPage>
       switch (section) {
         case _AnalyticsChartSection.heatmap:
           _analyticsHeatmapFilter = filter;
+          _hasExplicitHeatmapModeSelection =
+              filter.mode != _AnalyticsHeatmapMode.budget;
           break;
         case _AnalyticsChartSection.expenseBubble:
           _analyticsBubbleFilter = filter;
@@ -1547,7 +1560,9 @@ class RedesignMoneyPageState extends State<RedesignMoneyPage>
     TransactionProvider provider, {
     required List<Transaction> heatmapTransactions,
     required DateTime heatmapFocusMonth,
+    _AnalyticsHeatmapFilter? heatmapFilter,
   }) {
+    final resolvedHeatmapFilter = heatmapFilter ?? _analyticsHeatmapFilter;
     switch (_analyticsSelectedChartSection) {
       case _AnalyticsChartSection.heatmap:
         final periodStart = _analyticsHeatmapView == _AnalyticsHeatmapView.daily
@@ -1601,7 +1616,7 @@ class RedesignMoneyPageState extends State<RedesignMoneyPage>
           periodKey:
               'heatmap-${_analyticsHeatmapView.name}-${periodStart.year}-${periodStart.month}',
           showIncome:
-              _analyticsHeatmapFilter.mode == _AnalyticsHeatmapMode.income,
+              resolvedHeatmapFilter.mode == _AnalyticsHeatmapMode.income,
         );
       case _AnalyticsChartSection.expenseBubble:
         final filter = _analyticsBubbleFilter;
@@ -1922,13 +1937,19 @@ class RedesignMoneyPageState extends State<RedesignMoneyPage>
     final categories = orderedCategoriesForFilter(
       categoryIds.map(provider.getCategoryById).whereType<Category>(),
     );
+    final activeDailyBudget = DailyBudgetService.instance.activePlan;
+    final currentFilter = section == _AnalyticsChartSection.heatmap
+        ? _effectiveHeatmapFilter(activeDailyBudget)
+        : _analyticsFilterForSection(section);
     final selectedFilter = await showModalBottomSheet<_AnalyticsHeatmapFilter>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => _AnalyticsChartFilterSheet(
         chartSection: section,
-        currentFilter: _analyticsFilterForSection(section),
+        currentFilter: currentFilter,
+        hasDailyBudgetPlan:
+            section == _AnalyticsChartSection.heatmap && activeDailyBudget != null,
         bankIds: section.showsBankFilter
             ? (bankIds.toList()..sort())
             : const <int>[],
@@ -2443,35 +2464,85 @@ class RedesignMoneyPageState extends State<RedesignMoneyPage>
     );
   }
 
+  _AnalyticsHeatmapFilter _effectiveHeatmapFilter(
+    DailyBudgetPlan? dailyBudgetPlan,
+  ) {
+    final hasActivePlan = dailyBudgetPlan?.isActive ?? false;
+    if (!hasActivePlan) {
+      return _analyticsHeatmapFilter.mode == _AnalyticsHeatmapMode.budget
+          ? _analyticsHeatmapFilter.copyWith(mode: _AnalyticsHeatmapMode.all)
+          : _analyticsHeatmapFilter;
+    }
+    if (!_hasExplicitHeatmapModeSelection) {
+      return _analyticsHeatmapFilter.copyWith(
+        mode: _AnalyticsHeatmapMode.budget,
+      );
+    }
+    return _analyticsHeatmapFilter;
+  }
+
+  DateTime? _earliestTransactionDay(List<Transaction> transactions) {
+    DateTime? earliest;
+    for (final transaction in transactions) {
+      final dt = _parseTransactionTime(transaction.time);
+      if (dt == null) continue;
+      final day = DateTime(dt.year, dt.month, dt.day);
+      if (earliest == null || day.isBefore(earliest)) {
+        earliest = day;
+      }
+    }
+    return earliest;
+  }
+
   bool _matchesAnalyticsHeatmapFilter(
     Transaction transaction,
-    TransactionProvider provider,
-  ) {
+    TransactionProvider provider, {
+    _AnalyticsHeatmapFilter? filter,
+  }) {
     return _matchesAnalyticsHeatmapFilterValue(
       transaction,
-      _analyticsHeatmapFilter,
+      filter ?? _analyticsHeatmapFilter,
       matchesCategoryFilters: provider.matchesCategoryFilterSelection,
     );
   }
 
   List<Transaction> _transactionsForHeatmapDay(
     DateTime day,
-    TransactionProvider provider,
-  ) {
+    TransactionProvider provider, {
+    _AnalyticsHeatmapFilter? filter,
+  }) {
     return _transactionsForHeatmapDayWithFilter(
       day: day,
       allTransactions: provider.allTransactions,
-      filter: _analyticsHeatmapFilter,
+      filter: filter ?? _analyticsHeatmapFilter,
       matchesCategoryFilters: provider.matchesCategoryFilterSelection,
     );
   }
 
   Future<void> _openHeatmapDayLedger(
     DateTime day,
-    TransactionProvider provider,
-  ) async {
-    final transactions = _transactionsForHeatmapDay(day, provider);
-    if (transactions.isEmpty) {
+    TransactionProvider provider, {
+    _AnalyticsHeatmapFilter? filter,
+    DailyBudgetPlan? dailyBudgetPlan,
+    DateTime? earliestTransactionDay,
+  }) async {
+    final effectiveFilter = filter ?? _analyticsHeatmapFilter;
+    final transactions = _transactionsForHeatmapDay(
+      day,
+      provider,
+      filter: effectiveFilter,
+    );
+    final isEvaluatedBudgetDay = dailyBudgetPlan != null &&
+        dailyBudgetPlan.isActive &&
+        effectiveFilter.mode == _AnalyticsHeatmapMode.budget &&
+        dailyBudgetPlan.evaluateDayStatus(
+              day: day,
+              spent: 0,
+              earliestTransactionDay: earliestTransactionDay,
+            ) !=
+            DailyBudgetDayStatus.unevaluated;
+
+    if (transactions.isEmpty && !isEvaluatedBudgetDay) {
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
@@ -2488,89 +2559,113 @@ class RedesignMoneyPageState extends State<RedesignMoneyPage>
       MaterialPageRoute<void>(
         builder: (_) => _HeatmapDayLedgerPage(
           date: day,
-          filter: _analyticsHeatmapFilter,
+          filter: effectiveFilter,
+          dailyBudgetPlan: dailyBudgetPlan,
         ),
       ),
     );
   }
 
   List<Widget> _buildAnalyticsSlivers(TransactionProvider provider) {
-    final activeFilter =
-        _analyticsFilterForSection(_analyticsSelectedChartSection);
-    final heatmapTransactions = provider.summaryTransactions
-        .where(
-          (transaction) =>
-              _matchesAnalyticsHeatmapFilter(transaction, provider),
-        )
-        .toList(growable: false);
-    final heatmapSnapshot = _buildAnalyticsSnapshot(
-      provider,
-      sourceTransactions: heatmapTransactions,
-      anchorTransactions: provider.summaryTransactions,
-      categoryMode: _analyticsHeatmapFilter.mode,
-      categoryIds: _analyticsHeatmapFilter.categoryIds,
-    );
-    final heatmapFocusMonth =
-        _resolveAnalyticsHeatmapFocusMonth(heatmapSnapshot.monthDate);
-    final activeSupportContext = _buildActiveAnalyticsSupportContext(
-      provider,
-      heatmapTransactions: heatmapTransactions,
-      heatmapFocusMonth: heatmapFocusMonth,
-    );
-    final supportPeriodKey =
-        '${activeSupportContext.periodKey}-categories-${_categoryFilterCacheKey(activeFilter.categoryIds)}';
-    final spendingByDaySnapshot = _buildAnalyticsSpendingByDaySnapshot(
-      provider,
-      transactions: activeSupportContext.transactions,
-      periodLabel: activeSupportContext.periodLabel,
-      periodKey: supportPeriodKey,
-      showIncome: activeSupportContext.showIncome,
-      categoryIds: activeFilter.categoryIds,
-    );
-    final topRecipientsSnapshot = _buildAnalyticsTopRecipientsSnapshot(
-      provider,
-      transactions: activeSupportContext.transactions,
-      periodLabel: activeSupportContext.periodLabel,
-      periodKey: supportPeriodKey,
-      showIncome: activeSupportContext.showIncome,
-      categoryIds: activeFilter.categoryIds,
-    );
-    final moneyFlowSnapshot = _buildAnalyticsMoneyFlowSnapshot(
-      provider,
-      transactions: activeSupportContext.transactions,
-      periodLabel: activeSupportContext.periodLabel,
-      periodKey: supportPeriodKey,
-      categoryIds: activeFilter.categoryIds,
-    );
-    final overviewSnapshot = _buildAnalyticsSnapshot(
-      provider,
-      sourceTransactions: activeSupportContext.transactions,
-      anchorTransactions: activeSupportContext.transactions,
-      categoryMode: activeFilter.mode,
-      categoryIds: activeFilter.categoryIds,
-      constrainSeriesToAnchorMonth: false,
-    );
     return [
       SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-          child: Column(
-            children: [
-              _buildPrimaryAnalyticsChart(
-                provider: provider,
-                heatmapTransactions: heatmapTransactions,
-                heatmapFocusMonth: heatmapFocusMonth,
+        child: ValueListenableBuilder<DailyBudgetPlan?>(
+          valueListenable: DailyBudgetService.instance.plan,
+          builder: (context, dailyBudgetPlan, _) {
+            final activeDailyBudget =
+                (dailyBudgetPlan != null && dailyBudgetPlan.isActive)
+                    ? dailyBudgetPlan
+                    : null;
+            final effectiveHeatmapFilter =
+                _effectiveHeatmapFilter(activeDailyBudget);
+            final earliestTxDay =
+                _earliestTransactionDay(provider.summaryTransactions);
+            final activeFilter = _analyticsSelectedChartSection ==
+                    _AnalyticsChartSection.heatmap
+                ? effectiveHeatmapFilter
+                : _analyticsFilterForSection(_analyticsSelectedChartSection);
+            final heatmapTransactions = provider.summaryTransactions
+                .where(
+                  (transaction) => _matchesAnalyticsHeatmapFilter(
+                    transaction,
+                    provider,
+                    filter: effectiveHeatmapFilter,
+                  ),
+                )
+                .toList(growable: false);
+            final heatmapSnapshot = _buildAnalyticsSnapshot(
+              provider,
+              sourceTransactions: heatmapTransactions,
+              anchorTransactions: provider.summaryTransactions,
+              categoryMode: effectiveHeatmapFilter.mode,
+              categoryIds: effectiveHeatmapFilter.categoryIds,
+            );
+            final heatmapFocusMonth =
+                _resolveAnalyticsHeatmapFocusMonth(heatmapSnapshot.monthDate);
+            final activeSupportContext = _buildActiveAnalyticsSupportContext(
+              provider,
+              heatmapTransactions: heatmapTransactions,
+              heatmapFocusMonth: heatmapFocusMonth,
+              heatmapFilter: effectiveHeatmapFilter,
+            );
+            final supportPeriodKey =
+                '${activeSupportContext.periodKey}-categories-${_categoryFilterCacheKey(activeFilter.categoryIds)}';
+            final spendingByDaySnapshot = _buildAnalyticsSpendingByDaySnapshot(
+              provider,
+              transactions: activeSupportContext.transactions,
+              periodLabel: activeSupportContext.periodLabel,
+              periodKey: supportPeriodKey,
+              showIncome: activeSupportContext.showIncome,
+              categoryIds: activeFilter.categoryIds,
+            );
+            final topRecipientsSnapshot = _buildAnalyticsTopRecipientsSnapshot(
+              provider,
+              transactions: activeSupportContext.transactions,
+              periodLabel: activeSupportContext.periodLabel,
+              periodKey: supportPeriodKey,
+              showIncome: activeSupportContext.showIncome,
+              categoryIds: activeFilter.categoryIds,
+            );
+            final moneyFlowSnapshot = _buildAnalyticsMoneyFlowSnapshot(
+              provider,
+              transactions: activeSupportContext.transactions,
+              periodLabel: activeSupportContext.periodLabel,
+              periodKey: supportPeriodKey,
+              categoryIds: activeFilter.categoryIds,
+            );
+            final overviewSnapshot = _buildAnalyticsSnapshot(
+              provider,
+              sourceTransactions: activeSupportContext.transactions,
+              anchorTransactions: activeSupportContext.transactions,
+              categoryMode: activeFilter.mode,
+              categoryIds: activeFilter.categoryIds,
+              constrainSeriesToAnchorMonth: false,
+            );
+
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+              child: Column(
+                children: [
+                  _buildPrimaryAnalyticsChart(
+                    provider: provider,
+                    heatmapTransactions: heatmapTransactions,
+                    heatmapFocusMonth: heatmapFocusMonth,
+                    heatmapFilter: effectiveHeatmapFilter,
+                    dailyBudgetPlan: activeDailyBudget,
+                    earliestTransactionDay: earliestTxDay,
+                  ),
+                  const SizedBox(height: 14),
+                  _AnalyticsSpendingByDayCard(snapshot: spendingByDaySnapshot),
+                  const SizedBox(height: 14),
+                  _AnalyticsTopRecipientsCard(snapshot: topRecipientsSnapshot),
+                  const SizedBox(height: 14),
+                  _AnalyticsMoneyFlowCard(snapshot: moneyFlowSnapshot),
+                  const SizedBox(height: 14),
+                  _AnalyticsOverviewGrid(snapshot: overviewSnapshot),
+                ],
               ),
-              const SizedBox(height: 14),
-              _AnalyticsSpendingByDayCard(snapshot: spendingByDaySnapshot),
-              const SizedBox(height: 14),
-              _AnalyticsTopRecipientsCard(snapshot: topRecipientsSnapshot),
-              const SizedBox(height: 14),
-              _AnalyticsMoneyFlowCard(snapshot: moneyFlowSnapshot),
-              const SizedBox(height: 14),
-              _AnalyticsOverviewGrid(snapshot: overviewSnapshot),
-            ],
-          ),
+            );
+          },
         ),
       ),
     ];
@@ -2580,17 +2675,24 @@ class RedesignMoneyPageState extends State<RedesignMoneyPage>
     required TransactionProvider provider,
     required List<Transaction> heatmapTransactions,
     required DateTime heatmapFocusMonth,
+    _AnalyticsHeatmapFilter? heatmapFilter,
+    DailyBudgetPlan? dailyBudgetPlan,
+    DateTime? earliestTransactionDay,
   }) {
+    final effectiveHeatmapFilter = heatmapFilter ?? _analyticsHeatmapFilter;
     switch (_analyticsSelectedChartSection) {
       case _AnalyticsChartSection.heatmap:
         return _AnalyticsHeatmapCard(
           transactions: heatmapTransactions,
           focusMonth: heatmapFocusMonth,
           view: _analyticsHeatmapView,
-          mode: _analyticsHeatmapFilter.mode,
-          categoryIds: _analyticsHeatmapFilter.categoryIds,
+          mode: effectiveHeatmapFilter.mode,
+          categoryIds: effectiveHeatmapFilter.categoryIds,
+          dailyBudgetPlan: dailyBudgetPlan,
+          earliestTransactionDay: earliestTransactionDay,
           activeFilterCount: _AnalyticsChartSection.heatmap.activeFilterCount(
-            _analyticsHeatmapFilter,
+            effectiveHeatmapFilter,
+            hasDailyBudgetPlan: dailyBudgetPlan != null,
           ),
           onOpenModeSheet: () => _openAnalyticsFilterSheet(
             provider,
@@ -2600,7 +2702,13 @@ class RedesignMoneyPageState extends State<RedesignMoneyPage>
           onPrevious: () => _shiftAnalyticsHeatmapPeriod(heatmapFocusMonth, -1),
           onNext: () => _shiftAnalyticsHeatmapPeriod(heatmapFocusMonth, 1),
           onToggleView: () => _toggleAnalyticsHeatmapView(heatmapFocusMonth),
-          onDaySelected: (date) => _openHeatmapDayLedger(date, provider),
+          onDaySelected: (date) => _openHeatmapDayLedger(
+            date,
+            provider,
+            filter: effectiveHeatmapFilter,
+            dailyBudgetPlan: dailyBudgetPlan,
+            earliestTransactionDay: earliestTransactionDay,
+          ),
           onMonthSelected: _selectAnalyticsHeatmapMonth,
         );
       case _AnalyticsChartSection.expenseBubble:
@@ -5196,6 +5304,7 @@ bool _matchesAnalyticsHeatmapFilterValue(
 
   switch (filter.mode) {
     case _AnalyticsHeatmapMode.all:
+    case _AnalyticsHeatmapMode.budget:
       break;
     case _AnalyticsHeatmapMode.expense:
       if (transaction.type != 'DEBIT') return false;
@@ -6941,6 +7050,8 @@ class _AnalyticsHeatmapCard extends StatefulWidget {
   final _AnalyticsHeatmapView view;
   final _AnalyticsHeatmapMode mode;
   final Set<int> categoryIds;
+  final DailyBudgetPlan? dailyBudgetPlan;
+  final DateTime? earliestTransactionDay;
   final int activeFilterCount;
   final VoidCallback onOpenModeSheet;
   final VoidCallback onOpenChartSheet;
@@ -6957,6 +7068,8 @@ class _AnalyticsHeatmapCard extends StatefulWidget {
     required this.view,
     required this.mode,
     this.categoryIds = const <int>{},
+    this.dailyBudgetPlan,
+    this.earliestTransactionDay,
     this.activeFilterCount = 0,
     required this.onOpenModeSheet,
     required this.onOpenChartSheet,
@@ -7002,6 +7115,11 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
   late DateTime _visibleMonth;
   bool _isRecenteringPage = false;
   _HeatmapHeaderWidthCache? _headerWidthCache;
+
+  bool get _isBudgetMode =>
+      widget.mode == _AnalyticsHeatmapMode.budget &&
+      widget.dailyBudgetPlan != null &&
+      widget.dailyBudgetPlan!.isActive;
 
   @override
   void initState() {
@@ -7281,15 +7399,27 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
                     ),
                   ),
                 ),
-                const _AnalyticsLegendDot(
-                  color: AppColors.incomeSuccess,
-                  label: 'Income',
-                ),
-                const SizedBox(width: 10),
-                const _AnalyticsLegendDot(
-                  color: AppColors.red,
-                  label: 'Expense',
-                ),
+                if (_isBudgetMode) ...[
+                  const _AnalyticsLegendDot(
+                    color: AppColors.incomeSuccess,
+                    label: 'In budget',
+                  ),
+                  const SizedBox(width: 10),
+                  const _AnalyticsLegendDot(
+                    color: AppColors.red,
+                    label: 'Over budget',
+                  ),
+                ] else ...[
+                  const _AnalyticsLegendDot(
+                    color: AppColors.incomeSuccess,
+                    label: 'Income',
+                  ),
+                  const SizedBox(width: 10),
+                  const _AnalyticsLegendDot(
+                    color: AppColors.red,
+                    label: 'Expense',
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: _sectionHeaderSpacing),
@@ -7322,7 +7452,7 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
 
                       return KeyedSubtree(
                         key: ValueKey<String>(
-                          'heatmap-page-${widget.mode.name}-${pageMonth.year}-${pageMonth.month}',
+                          'heatmap-page-${widget.mode.name}-${widget.dailyBudgetPlan?.amount ?? 0}-${pageMonth.year}-${pageMonth.month}',
                         ),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
@@ -7993,6 +8123,34 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
                 ),
               ),
               const Spacer(),
+              if (_isBudgetMode) ...[
+                GestureDetector(
+                  onTap: () => showDailyBudgetPlanSheet(context),
+                  behavior: HitTestBehavior.opaque,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.incomeSuccess.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AppColors.incomeSuccess.withValues(alpha: 0.3),
+                      ),
+                    ),
+                    child: Text(
+                      '${_formatEtbAbbrev(widget.dailyBudgetPlan!.amount)}/${context.l10nText('day')}',
+                      style: const TextStyle(
+                        color: AppColors.incomeSuccess,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
               _AnalyticsFilterBadgeButton(
                 activeCount: widget.activeFilterCount,
                 onTap: widget.onOpenModeSheet,
@@ -8114,6 +8272,16 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
           final dayData = days[index]!;
           final day = dayData['ethiopian']['day'] as int;
           final value = valuesByDay[day] ?? 0.0;
+          final gc = dayData['gregorian'];
+          final cellDate = DateTime(gc['year'], gc['month'], gc['day']);
+          final budgetStatus = _isBudgetMode
+              ? widget.dailyBudgetPlan!.evaluateDayStatus(
+                  day: cellDate,
+                  spent: value,
+                  earliestTransactionDay: widget.earliestTransactionDay,
+                  now: now,
+                )
+              : null;
 
           final ecNow =
               Kenat.fromGregorian(now.year, now.month, now.day).getEthiopian();
@@ -8127,12 +8295,9 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
             value: value,
             maxMagnitude: maxMagnitude,
             isCurrent: isCurrentDay,
-            onTap: onDaySelected == null
-                ? null
-                : () {
-                    final gc = dayData['gregorian'];
-                    onDaySelected(DateTime(gc['year'], gc['month'], gc['day']));
-                  },
+            budgetStatus: budgetStatus,
+            budgetLimit: widget.dailyBudgetPlan?.amount,
+            onTap: onDaySelected == null ? null : () => onDaySelected(cellDate),
           );
         },
       );
@@ -8160,6 +8325,15 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
         }
 
         final value = valuesByDay[day] ?? 0.0;
+        final cellDate = DateTime(visibleMonth.year, visibleMonth.month, day);
+        final budgetStatus = _isBudgetMode
+            ? widget.dailyBudgetPlan!.evaluateDayStatus(
+                day: cellDate,
+                spent: value,
+                earliestTransactionDay: widget.earliestTransactionDay,
+                now: now,
+              )
+            : null;
         final isCurrentDay = visibleMonth.year == now.year &&
             visibleMonth.month == now.month &&
             day == now.day;
@@ -8170,11 +8344,9 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
           value: value,
           maxMagnitude: maxMagnitude,
           isCurrent: isCurrentDay,
-          onTap: onDaySelected == null
-              ? null
-              : () => onDaySelected(
-                    DateTime(visibleMonth.year, visibleMonth.month, day),
-                  ),
+          budgetStatus: budgetStatus,
+          budgetLimit: widget.dailyBudgetPlan?.amount,
+          onTap: onDaySelected == null ? null : () => onDaySelected(cellDate),
         );
       },
     );
@@ -8210,6 +8382,7 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
         bool isSelectedMonth = false;
         String label = '';
         DateTime monthDate;
+        DateTime monthEndDate;
 
         if (isEC) {
           final ec = Kenat.fromGregorian(
@@ -8224,12 +8397,41 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
           final gc =
               Kenat.fromEthiopian(ec['year']!, monthNumber, 1).getGregorian();
           monthDate = DateTime(gc['year']!, gc['month']!, gc['day']!);
+          final dayCount = EthiopianCalendarUtils.getEthiopianDaysInMonth(
+            ec['year']!,
+            monthNumber,
+          );
+          final endGc = Kenat.fromEthiopian(ec['year']!, monthNumber, dayCount)
+              .getGregorian();
+          monthEndDate =
+              DateTime(endGc['year']!, endGc['month']!, endGc['day']!);
         } else {
           monthDate = DateTime(visibleMonth.year, monthNumber, 1);
+          monthEndDate = DateTime(visibleMonth.year, monthNumber + 1, 0);
           isCurrentMonth =
               visibleMonth.year == now.year && monthNumber == now.month;
           isSelectedMonth = monthNumber == visibleMonth.month;
           label = AppDateFormat.monthShort(monthDate, context: context);
+        }
+
+        DailyBudgetDayStatus? budgetStatus;
+        double? budgetLimit;
+        if (_isBudgetMode) {
+          final plan = widget.dailyBudgetPlan!;
+          final evaluatedDays = plan.countEvaluatedDaysInRange(
+            startDay: monthDate,
+            endDayInclusive: monthEndDate,
+            earliestTransactionDay: widget.earliestTransactionDay,
+            now: now,
+          );
+          budgetStatus = plan.evaluateRangeStatus(
+            startDay: monthDate,
+            endDayInclusive: monthEndDate,
+            spent: value,
+            earliestTransactionDay: widget.earliestTransactionDay,
+            now: now,
+          );
+          budgetLimit = plan.amount * evaluatedDays;
         }
 
         return _buildHeatmapCell(
@@ -8239,6 +8441,8 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
           maxMagnitude: maxMagnitude,
           isCurrent: isCurrentMonth,
           isSelected: isSelectedMonth,
+          budgetStatus: budgetStatus,
+          budgetLimit: budgetLimit,
           labelFontSize: 14,
           valueFontSize: 10,
           onTap: () => _handleMonthSelected(monthDate),
@@ -8254,14 +8458,49 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
     required double maxMagnitude,
     required bool isCurrent,
     bool isSelected = false,
+    DailyBudgetDayStatus? budgetStatus,
+    double? budgetLimit,
     double labelFontSize = 15,
     double valueFontSize = 11,
     VoidCallback? onTap,
   }) {
+    final isBudgetCell = budgetStatus != null;
     final hasValue = value.abs() > 0.001;
-    final intensity =
-        maxMagnitude > 0 ? (value.abs() / maxMagnitude).clamp(0.0, 1.0) : 0.0;
-    final baseValueColor = value >= 0 ? AppColors.incomeSuccess : AppColors.red;
+    late final Color baseValueColor;
+    late final bool showColoredState;
+    late final double heatAlpha;
+
+    if (isBudgetCell) {
+      switch (budgetStatus) {
+        case DailyBudgetDayStatus.unevaluated:
+          baseValueColor = AppColors.textPrimary(context);
+          showColoredState = false;
+          heatAlpha = 0.0;
+          break;
+        case DailyBudgetDayStatus.withinBudget:
+          baseValueColor = AppColors.incomeSuccess;
+          showColoredState = true;
+          final ratio = (budgetLimit != null && budgetLimit > 0)
+              ? (value / budgetLimit).clamp(0.0, 1.0)
+              : 0.0;
+          heatAlpha = hasValue ? (0.16 + (0.18 * ratio)) : 0.13;
+          break;
+        case DailyBudgetDayStatus.overBudget:
+          baseValueColor = AppColors.red;
+          showColoredState = true;
+          final overRatio = (budgetLimit != null && budgetLimit > 0)
+              ? ((value - budgetLimit) / budgetLimit).clamp(0.0, 1.0)
+              : 1.0;
+          heatAlpha = 0.18 + (0.20 * overRatio);
+          break;
+      }
+    } else {
+      final intensity =
+          maxMagnitude > 0 ? (value.abs() / maxMagnitude).clamp(0.0, 1.0) : 0.0;
+      baseValueColor = value >= 0 ? AppColors.incomeSuccess : AppColors.red;
+      showColoredState = hasValue;
+      heatAlpha = 0.12 + (0.24 * intensity);
+    }
 
     var backgroundColor = Colors.transparent;
     if (isSelected) {
@@ -8269,9 +8508,8 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
         alpha: AppColors.isDark(context) ? 0.32 : 0.52,
       );
     }
-    if (hasValue) {
-      final heatColor =
-          baseValueColor.withValues(alpha: 0.12 + (0.24 * intensity));
+    if (showColoredState) {
+      final heatColor = baseValueColor.withValues(alpha: heatAlpha);
       backgroundColor = isSelected
           ? Color.lerp(backgroundColor, heatColor, 0.75) ?? heatColor
           : heatColor;
@@ -8280,9 +8518,11 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
     final borderColor = isCurrent
         ? AppColors.primaryLight
         : (isSelected ? AppColors.borderColor(context) : Colors.transparent);
-    final primaryTextColor = hasValue
+    final primaryTextColor = showColoredState
         ? baseValueColor
         : (isCurrent ? AppColors.primaryLight : AppColors.textPrimary(context));
+    final valueLabel =
+        isBudgetCell ? _formatEtbAbbrev(value) : _formatCompactSignedEtb(value);
 
     final cell = LayoutBuilder(
       builder: (context, constraints) {
@@ -8291,6 +8531,7 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
         final isVeryCompact =
             constraints.maxHeight < 28 || constraints.maxWidth < 32;
         final showValue = hasValue &&
+            (!isBudgetCell || budgetStatus != DailyBudgetDayStatus.unevaluated) &&
             constraints.maxHeight >= 30 &&
             constraints.maxWidth >= 34;
         final effectiveHorizontalPadding = isVeryCompact ? 2.0 : 4.0;
@@ -8329,9 +8570,9 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
                       fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w700,
                     ),
                   ),
-                  if (showValue)
+                  if (showValue && valueLabel.isNotEmpty)
                     Text(
-                      _formatCompactSignedEtb(value),
+                      valueLabel,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -8371,6 +8612,8 @@ class _AnalyticsHeatmapCardState extends State<_AnalyticsHeatmapCard> {
         return transaction.type == 'DEBIT' ? -amount : 0.0;
       case _AnalyticsHeatmapMode.income:
         return transaction.type == 'CREDIT' ? amount : 0.0;
+      case _AnalyticsHeatmapMode.budget:
+        return transaction.type == 'DEBIT' ? amount : 0.0;
     }
   }
 }
@@ -14551,10 +14794,12 @@ String _formatReconciliationEtb(BuildContext context, double value) {
 class _HeatmapDayLedgerPage extends StatelessWidget {
   final DateTime date;
   final _AnalyticsHeatmapFilter filter;
+  final DailyBudgetPlan? dailyBudgetPlan;
 
   const _HeatmapDayLedgerPage({
     required this.date,
     required this.filter,
+    this.dailyBudgetPlan,
   });
 
   @override
@@ -14660,6 +14905,23 @@ class _HeatmapDayLedgerPage extends StatelessWidget {
                     valueColor:
                         netTotal >= 0 ? AppColors.incomeSuccess : AppColors.red,
                   ),
+                  if (dailyBudgetPlan != null && dailyBudgetPlan!.isActive)
+                    Builder(
+                      builder: (context) {
+                        final limit = dailyBudgetPlan!.amount;
+                        final diff = limit - expenseTotal;
+                        final inBudget = diff >= -0.0001;
+                        return _HeatmapDayInlineStat(
+                          label: 'Daily Budget',
+                          value: inBudget
+                              ? '${_formatLocalizedEtb(context, limit)} (${_formatLocalizedEtb(context, diff.abs())} ${context.l10nText('left')})'
+                              : '${_formatLocalizedEtb(context, limit)} (+${_formatLocalizedEtb(context, diff.abs())} ${context.l10nText('over')})',
+                          valueColor: inBudget
+                              ? AppColors.incomeSuccess
+                              : AppColors.red,
+                        );
+                      },
+                    ),
                 ],
               ),
             ),
@@ -20352,12 +20614,14 @@ class _LedgerFilterSheetState extends State<_LedgerFilterSheet> {
 class _AnalyticsChartFilterSheet extends StatefulWidget {
   final _AnalyticsChartSection chartSection;
   final _AnalyticsHeatmapFilter currentFilter;
+  final bool hasDailyBudgetPlan;
   final List<int> bankIds;
   final List<Category> categories;
 
   const _AnalyticsChartFilterSheet({
     required this.chartSection,
     required this.currentFilter,
+    this.hasDailyBudgetPlan = false,
     required this.bankIds,
     required this.categories,
   });
@@ -20398,7 +20662,10 @@ class _AnalyticsChartFilterSheetState
   void _clearAll() {
     setState(() {
       if (widget.chartSection.showsModeFilter) {
-        _selectedMode = widget.chartSection.defaultFilterMode;
+        _selectedMode = widget.chartSection == _AnalyticsChartSection.heatmap &&
+                widget.hasDailyBudgetPlan
+            ? _AnalyticsHeatmapMode.budget
+            : widget.chartSection.defaultFilterMode;
       }
       if (widget.chartSection.showsPeriodFilter) {
         _selectedBarPeriod = widget.chartSection.defaultBarChartPeriod;
@@ -20569,6 +20836,18 @@ class _AnalyticsChartFilterSheetState
                       spacing: 8,
                       runSpacing: 8,
                       children: [
+                        if (widget.chartSection ==
+                                _AnalyticsChartSection.heatmap &&
+                            widget.hasDailyBudgetPlan)
+                          _FilterChip(
+                            label: 'Daily Budget',
+                            selected:
+                                _selectedMode == _AnalyticsHeatmapMode.budget,
+                            onTap: () => setState(
+                              () =>
+                                  _selectedMode = _AnalyticsHeatmapMode.budget,
+                            ),
+                          ),
                         if (widget.chartSection !=
                             _AnalyticsChartSection.barChart)
                           _FilterChip(

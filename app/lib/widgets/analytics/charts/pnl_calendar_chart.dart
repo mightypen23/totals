@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:totals/models/transaction.dart';
 import 'package:totals/providers/transaction_provider.dart';
+import 'package:totals/services/daily_budget_service.dart';
 import 'package:intl/intl.dart';
 import '../chart_data_point.dart';
 
@@ -33,8 +34,24 @@ class PnLCalendarChart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<DailyBudgetPlan?>(
+      valueListenable: DailyBudgetService.instance.plan,
+      builder: (context, dailyBudgetPlan, _) {
+        final activePlan = (dailyBudgetPlan != null &&
+                dailyBudgetPlan.isActive &&
+                selectedCard != 'Income')
+            ? dailyBudgetPlan
+            : null;
+        return _buildCalendar(context, activePlan);
+      },
+    );
+  }
+
+  Widget _buildCalendar(BuildContext context, DailyBudgetPlan? dailyBudgetPlan) {
     final now = baseDate;
+    final currentTime = DateTime.now();
     final provider = context.read<TransactionProvider>();
+    final isBudgetMode = dailyBudgetPlan != null;
     Widget wrapCell(DateTime date, Widget child) {
       if (onDateSelected == null) return child;
       return GestureDetector(
@@ -52,6 +69,18 @@ class PnLCalendarChart extends StatelessWidget {
         return DateTime.parse(transaction.time!);
       } catch (_) {
         return null;
+      }
+    }
+
+    DateTime? earliestTxDay;
+    if (isBudgetMode) {
+      for (final transaction in transactions) {
+        final dt = resolveDate(transaction);
+        if (dt == null) continue;
+        final day = DateTime(dt.year, dt.month, dt.day);
+        if (earliestTxDay == null || day.isBefore(earliestTxDay)) {
+          earliestTxDay = day;
+        }
       }
     }
 
@@ -92,6 +121,7 @@ class PnLCalendarChart extends StatelessWidget {
 
     void addPnL(DateTime key, Transaction transaction) {
       if (!dailyPnL.containsKey(key)) return;
+      if (isBudgetMode && transaction.type != 'DEBIT') return;
       if (selectedCard == 'Income' && transaction.type != 'CREDIT') return;
       if (selectedCard == 'Expense' && transaction.type != 'DEBIT') return;
 
@@ -103,7 +133,9 @@ class PnLCalendarChart extends StatelessWidget {
         transaction,
         selectedCategoryIds,
       );
-      if (selectedCard == 'Income') {
+      if (isBudgetMode) {
+        delta = amount;
+      } else if (selectedCard == 'Income') {
         delta = amount;
       } else if (selectedCard == 'Expense') {
         delta = -amount;
@@ -194,10 +226,17 @@ class PnLCalendarChart extends StatelessWidget {
               ),
               Row(
                 children: [
-                  _buildLegendItem(context, 'Income', Colors.green),
+                  _buildLegendItem(
+                    context,
+                    isBudgetMode ? 'In budget' : 'Income',
+                    Colors.green,
+                  ),
                   const SizedBox(width: 12),
                   _buildLegendItem(
-                      context, 'Expense', Theme.of(context).colorScheme.error),
+                    context,
+                    isBudgetMode ? 'Over budget' : 'Expense',
+                    Theme.of(context).colorScheme.error,
+                  ),
                 ],
               ),
             ],
@@ -260,80 +299,43 @@ class PnLCalendarChart extends StatelessWidget {
                         final monthName = DateFormat('MMM').format(date);
                         final pnl = dailyPnL[date] ?? 0.0;
                         final isCurrentMonth =
-                            baseDate.year == DateTime.now().year &&
-                                baseDate.month == DateTime.now().month &&
-                                date.year == DateTime.now().year &&
-                                date.month == DateTime.now().month;
-                        final intensity = maxPnL > 0
-                            ? (pnl.abs() / maxPnL).clamp(0.0, 1.0)
-                            : 0.0;
-                        final isPositive = pnl >= 0;
-                        final hasTransactions = pnl != 0.0;
-                        final bgOpacity =
-                            hasTransactions ? (0.2 + intensity * 0.6) : 0.1;
-                        final useWhiteText = bgOpacity > 0.5;
+                            baseDate.year == currentTime.year &&
+                                baseDate.month == currentTime.month &&
+                                date.year == currentTime.year &&
+                                date.month == currentTime.month;
+                        final monthEnd = DateTime(date.year, date.month + 1, 0);
+                        final budgetStatus = isBudgetMode
+                            ? dailyBudgetPlan.evaluateRangeStatus(
+                                startDay: date,
+                                endDayInclusive: monthEnd,
+                                spent: pnl,
+                                earliestTransactionDay: earliestTxDay,
+                                now: currentTime,
+                              )
+                            : null;
+                        final evaluatedDays = isBudgetMode
+                            ? dailyBudgetPlan.countEvaluatedDaysInRange(
+                                startDay: date,
+                                endDayInclusive: monthEnd,
+                                earliestTransactionDay: earliestTxDay,
+                                now: currentTime,
+                              )
+                            : 0;
 
                         return Expanded(
                           child: wrapCell(
                             date,
-                            Padding(
-                              padding: const EdgeInsets.all(2),
-                              child: Container(
-                                height: 50,
-                                decoration: BoxDecoration(
-                                  color: !hasTransactions
-                                      ? Colors.grey.withOpacity(0.2)
-                                      : (isPositive
-                                          ? Colors.green.withOpacity(bgOpacity)
-                                          : Theme.of(context)
-                                              .colorScheme
-                                              .error
-                                              .withOpacity(bgOpacity)),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: isCurrentMonth
-                                      ? Border.all(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primary,
-                                          width: 2,
-                                        )
-                                      : null,
-                                ),
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Text(
-                                      monthName,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: isCurrentMonth
-                                            ? FontWeight.bold
-                                            : FontWeight.w500,
-                                        color: useWhiteText
-                                            ? Colors.white
-                                            : Theme.of(context)
-                                                .colorScheme
-                                                .onSurface,
-                                      ),
-                                    ),
-                                    if (pnl != 0)
-                                      Text(
-                                        '${pnl > 0 ? '+' : ''}${(pnl / 1000).toStringAsFixed(1)}k',
-                                        style: TextStyle(
-                                          fontSize: 9,
-                                          fontWeight: FontWeight.w600,
-                                          color: useWhiteText
-                                              ? Colors.white
-                                              : (isPositive
-                                                  ? Colors.green.shade700
-                                                  : Theme.of(context)
-                                                      .colorScheme
-                                                      .error),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
+                            _buildPeriodCell(
+                              context: context,
+                              height: 50,
+                              label: monthName,
+                              value: pnl,
+                              maxMagnitude: maxPnL,
+                              isHighlighted: isCurrentMonth,
+                              budgetStatus: budgetStatus,
+                              budgetLimit: isBudgetMode
+                                  ? dailyBudgetPlan.amount * evaluatedDays
+                                  : null,
                             ),
                           ),
                         );
@@ -348,86 +350,36 @@ class PnLCalendarChart extends StatelessWidget {
                             return Expanded(child: Container());
                           }
                           final date = dates[cellIndexWithOffset];
-                          final dayNumber = date.day;
+                          final dayLabel = '${date.day}';
                           final pnl = dailyPnL[date] ?? 0.0;
                           final isToday =
-                              baseDate.year == DateTime.now().year &&
-                                  baseDate.month == DateTime.now().month &&
-                                  baseDate.day == DateTime.now().day &&
-                                  date.year == DateTime.now().year &&
-                                  date.month == DateTime.now().month &&
-                                  date.day == DateTime.now().day;
-                          final intensity = maxPnL > 0
-                              ? (pnl.abs() / maxPnL).clamp(0.0, 1.0)
-                              : 0.0;
-                          final isPositive = pnl >= 0;
-                          final hasTransactions = pnl != 0.0;
-                          final bgOpacity =
-                              hasTransactions ? (0.2 + intensity * 0.6) : 0.1;
-                          final useWhiteText = bgOpacity > 0.5;
+                              baseDate.year == currentTime.year &&
+                                  baseDate.month == currentTime.month &&
+                                  baseDate.day == currentTime.day &&
+                                  date.year == currentTime.year &&
+                                  date.month == currentTime.month &&
+                                  date.day == currentTime.day;
+                          final budgetStatus = isBudgetMode
+                              ? dailyBudgetPlan.evaluateDayStatus(
+                                  day: date,
+                                  spent: pnl,
+                                  earliestTransactionDay: earliestTxDay,
+                                  now: currentTime,
+                                )
+                              : null;
 
                           return Expanded(
                             child: wrapCell(
                               date,
-                              Padding(
-                                padding: const EdgeInsets.all(2),
-                                child: Container(
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color: !hasTransactions
-                                        ? Colors.grey.withOpacity(0.2)
-                                        : (isPositive
-                                            ? Colors.green
-                                                .withOpacity(bgOpacity)
-                                            : Theme.of(context)
-                                                .colorScheme
-                                                .error
-                                                .withOpacity(bgOpacity)),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: isToday
-                                        ? Border.all(
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .primary,
-                                            width: 2,
-                                          )
-                                        : null,
-                                  ),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Text(
-                                        '$dayNumber',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: isToday
-                                              ? FontWeight.bold
-                                              : FontWeight.w500,
-                                          color: useWhiteText
-                                              ? Colors.white
-                                              : Theme.of(context)
-                                                  .colorScheme
-                                                  .onSurface,
-                                        ),
-                                      ),
-                                      if (pnl != 0)
-                                        Text(
-                                          '${pnl > 0 ? '+' : ''}${(pnl / 1000).toStringAsFixed(1)}k',
-                                          style: TextStyle(
-                                            fontSize: 9,
-                                            fontWeight: FontWeight.w600,
-                                            color: useWhiteText
-                                                ? Colors.white
-                                                : (isPositive
-                                                    ? Colors.green.shade700
-                                                    : Theme.of(context)
-                                                        .colorScheme
-                                                        .error),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
+                              _buildPeriodCell(
+                                context: context,
+                                height: 40,
+                                label: dayLabel,
+                                value: pnl,
+                                maxMagnitude: maxPnL,
+                                isHighlighted: isToday,
+                                budgetStatus: budgetStatus,
+                                budgetLimit: dailyBudgetPlan?.amount,
                               ),
                             ),
                           );
@@ -439,83 +391,33 @@ class PnLCalendarChart extends StatelessWidget {
                           final date = dates[dayNumber - 1];
                           final pnl = dailyPnL[date] ?? 0.0;
                           final isToday =
-                              baseDate.year == DateTime.now().year &&
-                                  baseDate.month == DateTime.now().month &&
-                                  baseDate.day == DateTime.now().day &&
-                                  date.year == DateTime.now().year &&
-                                  date.month == DateTime.now().month &&
-                                  date.day == DateTime.now().day;
-                          final intensity = maxPnL > 0
-                              ? (pnl.abs() / maxPnL).clamp(0.0, 1.0)
-                              : 0.0;
-                          final isPositive = pnl >= 0;
-                          final hasTransactions = pnl != 0.0;
-                          final bgOpacity =
-                              hasTransactions ? (0.2 + intensity * 0.6) : 0.1;
-                          final useWhiteText = bgOpacity > 0.5;
+                              baseDate.year == currentTime.year &&
+                                  baseDate.month == currentTime.month &&
+                                  baseDate.day == currentTime.day &&
+                                  date.year == currentTime.year &&
+                                  date.month == currentTime.month &&
+                                  date.day == currentTime.day;
+                          final budgetStatus = isBudgetMode
+                              ? dailyBudgetPlan.evaluateDayStatus(
+                                  day: date,
+                                  spent: pnl,
+                                  earliestTransactionDay: earliestTxDay,
+                                  now: currentTime,
+                                )
+                              : null;
 
                           return Expanded(
                             child: wrapCell(
                               date,
-                              Padding(
-                                padding: const EdgeInsets.all(2),
-                                child: Container(
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color: !hasTransactions
-                                        ? Colors.grey.withOpacity(0.2)
-                                        : (isPositive
-                                            ? Colors.green
-                                                .withOpacity(bgOpacity)
-                                            : Theme.of(context)
-                                                .colorScheme
-                                                .error
-                                                .withOpacity(bgOpacity)),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: isToday
-                                        ? Border.all(
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .primary,
-                                            width: 2,
-                                          )
-                                        : null,
-                                  ),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Text(
-                                        '$dayNumber',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: isToday
-                                              ? FontWeight.bold
-                                              : FontWeight.w500,
-                                          color: useWhiteText
-                                              ? Colors.white
-                                              : Theme.of(context)
-                                                  .colorScheme
-                                                  .onSurface,
-                                        ),
-                                      ),
-                                      if (pnl != 0)
-                                        Text(
-                                          '${pnl > 0 ? '+' : ''}${(pnl / 1000).toStringAsFixed(1)}k',
-                                          style: TextStyle(
-                                            fontSize: 9,
-                                            fontWeight: FontWeight.w600,
-                                            color: useWhiteText
-                                                ? Colors.white
-                                                : (isPositive
-                                                    ? Colors.green.shade700
-                                                    : Theme.of(context)
-                                                        .colorScheme
-                                                        .error),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
+                              _buildPeriodCell(
+                                context: context,
+                                height: 40,
+                                label: '$dayNumber',
+                                value: pnl,
+                                maxMagnitude: maxPnL,
+                                isHighlighted: isToday,
+                                budgetStatus: budgetStatus,
+                                budgetLimit: dailyBudgetPlan?.amount,
                               ),
                             ),
                           );
@@ -528,6 +430,116 @@ class PnLCalendarChart extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildPeriodCell({
+    required BuildContext context,
+    required double height,
+    required String label,
+    required double value,
+    required double maxMagnitude,
+    required bool isHighlighted,
+    DailyBudgetDayStatus? budgetStatus,
+    double? budgetLimit,
+  }) {
+    final isBudgetMode = budgetStatus != null;
+    final hasValue = value != 0.0;
+    final Color cellBgColor;
+    final Color valueTextColor;
+    final bool useWhiteText;
+    final bool showColored;
+
+    if (isBudgetMode) {
+      switch (budgetStatus) {
+        case DailyBudgetDayStatus.unevaluated:
+          cellBgColor = Colors.grey.withOpacity(0.12);
+          valueTextColor = Theme.of(context).colorScheme.onSurface;
+          useWhiteText = false;
+          showColored = false;
+          break;
+        case DailyBudgetDayStatus.withinBudget:
+          final ratio = (budgetLimit != null && budgetLimit > 0)
+              ? (value / budgetLimit).clamp(0.0, 1.0)
+              : 0.0;
+          final bgOpacity = hasValue ? (0.25 + ratio * 0.35) : 0.2;
+          cellBgColor = Colors.green.withOpacity(bgOpacity);
+          valueTextColor = Colors.green.shade700;
+          useWhiteText = bgOpacity > 0.5;
+          showColored = true;
+          break;
+        case DailyBudgetDayStatus.overBudget:
+          final overRatio = (budgetLimit != null && budgetLimit > 0)
+              ? ((value - budgetLimit) / budgetLimit).clamp(0.0, 1.0)
+              : 1.0;
+          final bgOpacity = 0.3 + overRatio * 0.5;
+          cellBgColor =
+              Theme.of(context).colorScheme.error.withOpacity(bgOpacity);
+          valueTextColor = Theme.of(context).colorScheme.error;
+          useWhiteText = bgOpacity > 0.5;
+          showColored = true;
+          break;
+      }
+    } else {
+      final intensity =
+          maxMagnitude > 0 ? (value.abs() / maxMagnitude).clamp(0.0, 1.0) : 0.0;
+      final isPositive = value >= 0;
+      final bgOpacity = hasValue ? (0.2 + intensity * 0.6) : 0.1;
+      cellBgColor = !hasValue
+          ? Colors.grey.withOpacity(0.2)
+          : (isPositive
+              ? Colors.green.withOpacity(bgOpacity)
+              : Theme.of(context).colorScheme.error.withOpacity(bgOpacity));
+      valueTextColor = isPositive
+          ? Colors.green.shade700
+          : Theme.of(context).colorScheme.error;
+      useWhiteText = bgOpacity > 0.5;
+      showColored = hasValue;
+    }
+
+    final subLabel = isBudgetMode
+        ? '${(value / 1000).toStringAsFixed(1)}k'
+        : '${value > 0 ? '+' : ''}${(value / 1000).toStringAsFixed(1)}k';
+
+    return Padding(
+      padding: const EdgeInsets.all(2),
+      child: Container(
+        height: height,
+        decoration: BoxDecoration(
+          color: cellBgColor,
+          borderRadius: BorderRadius.circular(8),
+          border: isHighlighted
+              ? Border.all(
+                  color: Theme.of(context).colorScheme.primary,
+                  width: 2,
+                )
+              : null,
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: isHighlighted ? FontWeight.bold : FontWeight.w500,
+                color: useWhiteText
+                    ? Colors.white
+                    : Theme.of(context).colorScheme.onSurface,
+              ),
+            ),
+            if (hasValue && (!isBudgetMode || showColored))
+              Text(
+                subLabel,
+                style: TextStyle(
+                  fontSize: 9,
+                  fontWeight: FontWeight.w600,
+                  color: useWhiteText ? Colors.white : valueTextColor,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

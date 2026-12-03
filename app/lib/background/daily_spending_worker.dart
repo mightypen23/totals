@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/material.dart' show TimeOfDay;
 import 'package:workmanager/workmanager.dart';
+import 'package:totals/services/budget_alert_service.dart';
 import 'package:totals/services/notification_service.dart';
 import 'package:totals/services/notification_settings_service.dart';
 import 'package:totals/services/shared_expense_background_notification_service.dart';
@@ -96,6 +97,13 @@ void callbackDispatcher() {
 
       final now = DateTime.now();
       await _syncMissedBankSmsBestEffort(smsService);
+      try {
+        await BudgetAlertService().checkAndNotifyDailyBudgetAlert(now: now);
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('debug: Daily budget alert check failed: $e');
+        }
+      }
 
       if (!_isAfterOrEqualTimeOfDay(now, scheduledTime)) return true;
 

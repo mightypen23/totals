@@ -9,6 +9,7 @@ import 'package:totals/_redesign/widgets/finance_lock_surface.dart';
 import 'package:totals/background/daily_spending_worker.dart';
 import 'package:totals/database/database_helper.dart';
 import 'package:totals/repositories/profile_repository.dart';
+import 'package:totals/services/daily_budget_service.dart';
 import 'package:totals/services/data_sync/data_sync_scheduler.dart';
 import 'package:totals/services/data_sync/data_sync_settings_service.dart';
 import 'package:totals/services/notification_scheduler.dart';
@@ -299,6 +300,11 @@ class AppBootstrapper {
       phase: BootstrapPhase.initializingServices,
       onPhaseChanged: onPhaseChanged,
       task: TelegramBackupSettingsService.instance.ensureLoaded,
+    );
+    await _runNonFatal(
+      phase: BootstrapPhase.initializingServices,
+      onPhaseChanged: onPhaseChanged,
+      task: DailyBudgetService.instance.ensureLoaded,
     );
 
     if (_supportsBackgroundScheduling) {

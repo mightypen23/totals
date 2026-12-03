@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:totals/_redesign/theme/app_colors.dart';
+import 'package:totals/_redesign/widgets/daily_budget_plan_sheet.dart';
 import 'package:totals/models/category.dart';
 import 'package:totals/repositories/category_repository.dart';
 import 'package:totals/repositories/loan_debt_repository.dart';
+import 'package:totals/services/daily_budget_service.dart';
 import 'package:totals/services/data_sync/data_sync_settings_service.dart';
 import 'package:totals/services/notification_service.dart';
 import 'package:totals/services/notification_scheduler.dart';
@@ -16,6 +18,7 @@ import 'package:totals/services/widget_refresh_settings_service.dart';
 import 'package:totals/services/widget_refresh_state_service.dart';
 import 'package:totals/l10n/app_localizations.dart';
 import 'package:totals/utils/category_icons.dart';
+import 'package:totals/utils/text_utils.dart';
 
 class NotificationSettingsPage extends StatefulWidget {
   const NotificationSettingsPage({super.key});
@@ -54,6 +57,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
     final failedParseReview =
         await settings.isFailedParseReviewNotificationsEnabled();
     final budget = await settings.isBudgetAlertsEnabled();
+    await DailyBudgetService.instance.ensureLoaded();
     await DataSyncSettingsService.instance.ensureLoaded();
     final dataSyncNotifications = DataSyncSettingsService.instance.notify.value;
     final sharedExpenses = await settings.isSharedExpenseNotificationsEnabled();
@@ -749,13 +753,48 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                     icon: Icons.pie_chart_outline_rounded,
                     iconColor: AppColors.amber,
                     title: context.l10nText('Budget alerts'),
-                    subtitle: context
-                        .l10nText('Notify when budget limits are reached'),
+                    subtitle: context.l10nText(
+                      'Notify when daily and category budget limits are reached',
+                    ),
                     trailing: Switch(
                       value: _budgetEnabled,
                       onChanged: _setBudgetEnabled,
                       activeColor: AppColors.primaryLight,
                     ),
+                  ),
+
+                  ValueListenableBuilder<DailyBudgetPlan?>(
+                    valueListenable: DailyBudgetService.instance.plan,
+                    builder: (context, dailyBudgetPlan, _) {
+                      final hasPlan = dailyBudgetPlan != null;
+                      final isActive = dailyBudgetPlan?.isActive ?? false;
+                      final subtitle = !hasPlan
+                          ? context.l10nText(
+                              'Set a daily spending limit for budget alerts',
+                            )
+                          : !isActive
+                              ? context.l10nText('Paused')
+                              : '${context.l10nText('ETB')} ${formatNumberWithComma(dailyBudgetPlan.amount).replaceFirst(RegExp(r'\.00$'), '')} · ${context.l10nText('Alert at')} ${dailyBudgetPlan.normalizedAlertThreshold.round()}%';
+                      return _SettingTile(
+                        icon: Icons.today_rounded,
+                        iconColor: AppColors.incomeSuccess,
+                        title: context.l10nText('Daily Budget Plan'),
+                        subtitle: subtitle,
+                        onTap: () async {
+                          final saved = await showDailyBudgetPlanSheet(context);
+                          if (!mounted || saved == null) return;
+                          _showSnack(
+                            saved
+                                ? context.l10nTextRead(
+                                    'Daily budget plan saved',
+                                  )
+                                : context.l10nTextRead(
+                                    'Daily budget plan removed',
+                                  ),
+                          );
+                        },
+                      );
+                    },
                   ),
 
                   _SettingTile(

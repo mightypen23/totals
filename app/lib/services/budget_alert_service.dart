@@ -1,14 +1,46 @@
 import 'package:totals/models/budget.dart';
 import 'package:totals/services/budget_service.dart';
+import 'package:totals/services/daily_budget_service.dart';
 import 'package:totals/services/notification_service.dart';
 import 'package:totals/services/notification_settings_service.dart';
+import 'package:totals/services/widget_data_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+typedef TodaySpendingLoader = Future<double> Function(DateTime now);
+typedef BudgetAlertNotificationSender = Future<void> Function({
+  required int id,
+  required String title,
+  required String body,
+});
+
 class BudgetAlertService {
-  final BudgetService _budgetService = BudgetService();
+  final BudgetService _budgetService;
+  final DailyBudgetService _dailyBudgetService;
+  final TodaySpendingLoader _todaySpendingLoader;
+  final BudgetAlertNotificationSender _showNotification;
+
+  BudgetAlertService({
+    BudgetService? budgetService,
+    DailyBudgetService? dailyBudgetService,
+    TodaySpendingLoader? todaySpendingLoader,
+    BudgetAlertNotificationSender? showNotification,
+  })  : _budgetService = budgetService ?? BudgetService(),
+        _dailyBudgetService = dailyBudgetService ?? DailyBudgetService.instance,
+        _todaySpendingLoader = todaySpendingLoader ?? _defaultTodaySpendingLoader,
+        _showNotification = showNotification ??
+            NotificationService.instance.showBudgetAlertNotification;
+
+  static Future<double> _defaultTodaySpendingLoader(DateTime now) {
+    final startOfDay = DateTime(now.year, now.month, now.day);
+    final endOfDay = DateTime(now.year, now.month, now.day, 23, 59, 59, 999);
+    return WidgetDataProvider().getSpendingForRange(startOfDay, endOfDay);
+  }
 
   static const int _budgetNotificationIdBase = 10000;
+  static const int _dailyBudgetApproachingNotificationId = 19901;
+  static const int _dailyBudgetExceededNotificationId = 19902;
   static const String _alertSentPrefix = 'budget_alert_sent';
+  static const String _dailyAlertSentPrefix = 'daily_budget_alert_sent';
 
   // Check budgets against current spending and generate alerts
   Future<List<BudgetAlert>> checkBudgetAlerts() async {
@@ -65,7 +97,7 @@ class BudgetAlertService {
 
     final id = _budgetNotificationIdBase + (alert.budget.id ?? 0);
 
-    await NotificationService.instance.showBudgetAlertNotification(
+    await _showNotification(
       id: id,
       title: title,
       body: alert.message,
@@ -101,11 +133,79 @@ class BudgetAlertService {
   }
 
   // Check and send notifications for all budget alerts
-  Future<void> checkAndNotifyBudgetAlerts() async {
+  Future<void> checkAndNotifyBudgetAlerts({DateTime? now}) async {
     final alerts = await checkBudgetAlerts();
     for (final alert in alerts) {
       await sendBudgetAlertNotification(alert);
     }
+    await checkAndNotifyDailyBudgetAlert(now: now);
+  }
+
+  /// Evaluates today's spending against the user's configured daily budget
+  /// plan and sends an approaching/exceeded notification once per threshold
+  /// state per day.
+  Future<void> checkAndNotifyDailyBudgetAlert({DateTime? now}) async {
+    try {
+      final plan = await _dailyBudgetService.reload();
+      if (plan == null || !plan.isActive) return;
+
+      final enabled =
+          await NotificationSettingsService.instance.isBudgetAlertsEnabled();
+      if (!enabled) return;
+
+      final current = now ?? DateTime.now();
+      final spent = await _todaySpendingLoader(current);
+      if (!spent.isFinite || spent <= 0) return;
+
+      final percentageUsed = (spent / plan.amount) * 100.0;
+      final BudgetAlertType alertType;
+      if (spent > plan.amount + 0.0001) {
+        alertType = BudgetAlertType.exceeded;
+      } else if (percentageUsed >= plan.normalizedAlertThreshold) {
+        alertType = BudgetAlertType.approaching;
+      } else {
+        return;
+      }
+
+      final prefs = await SharedPreferences.getInstance();
+      final sentKey = _dailyAlertKey(
+        date: current,
+        alertType: alertType,
+        plan: plan,
+      );
+      if (prefs.getBool(sentKey) ?? false) return;
+
+      final String title;
+      final String body;
+      final int id;
+      if (alertType == BudgetAlertType.exceeded) {
+        final overAmount = spent - plan.amount;
+        title = 'Daily Budget Exceeded';
+        body =
+            'Today\'s spending (${_formatCurrency(spent)}) is ${_formatCurrency(overAmount)} over your ${_formatCurrency(plan.amount)} daily budget';
+        id = _dailyBudgetExceededNotificationId;
+      } else {
+        final remaining = (plan.amount - spent).clamp(0.0, plan.amount);
+        title = 'Daily Budget Warning';
+        body =
+            'You\'ve used ${percentageUsed.toStringAsFixed(0)}% (${_formatCurrency(spent)} of ${_formatCurrency(plan.amount)}) of today\'s budget — ${_formatCurrency(remaining)} left';
+        id = _dailyBudgetApproachingNotificationId;
+      }
+
+      await _showNotification(id: id, title: title, body: body);
+      await prefs.setBool(sentKey, true);
+    } catch (e) {
+      print('debug: Failed to check daily budget alert: $e');
+    }
+  }
+
+  String _dailyAlertKey({
+    required DateTime date,
+    required BudgetAlertType alertType,
+    required DailyBudgetPlan plan,
+  }) {
+    final dateKey = '${date.year}-${date.month}-${date.day}';
+    return '$_dailyAlertSentPrefix:$dateKey:${_alertTypeKey(alertType)}:${plan.amount.toStringAsFixed(2)}:${plan.normalizedAlertThreshold.toStringAsFixed(1)}';
   }
 
   // Check and send notification for a specific budget

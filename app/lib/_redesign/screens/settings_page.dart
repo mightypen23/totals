@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
@@ -10,6 +11,7 @@ import 'package:totals/_redesign/theme/app_colors.dart';
 import 'package:totals/_redesign/screens/tools_page.dart';
 import 'package:totals/_redesign/screens/advanced_settings_page.dart';
 import 'package:totals/_redesign/screens/telegram_backup_page.dart';
+import 'package:totals/_redesign/widgets/daily_budget_plan_sheet.dart';
 import 'package:totals/providers/theme_provider.dart';
 import 'package:totals/providers/transaction_provider.dart';
 import 'package:totals/screens/categories_page.dart';
@@ -19,6 +21,7 @@ import 'package:totals/screens/profile_management_page.dart';
 import 'package:totals/widgets/clear_database_dialog.dart';
 import 'package:totals/repositories/profile_repository.dart';
 import 'package:totals/services/app_update_service.dart';
+import 'package:totals/services/daily_budget_service.dart';
 import 'package:totals/services/data_export_import_service.dart';
 import 'package:totals/services/sms_config_service.dart';
 import 'package:totals/services/advanced_settings_service.dart';
@@ -29,6 +32,7 @@ import 'package:totals/l10n/app_localizations.dart';
 import 'package:totals/theme/app_font_option.dart';
 import 'package:totals/theme/app_calendar_option.dart';
 import 'package:totals/theme/app_language_option.dart';
+import 'package:totals/utils/text_utils.dart';
 import 'package:totals/widgets/data_export_options_sheet.dart';
 import 'package:totals/widgets/data_import_options_sheet.dart';
 
@@ -77,10 +81,21 @@ class _RedesignSettingsPageState extends State<RedesignSettingsPage> {
   @override
   void initState() {
     super.initState();
+    unawaited(DailyBudgetService.instance.ensureLoaded());
     _telegramBackupSettingsLoad = Future.wait([
       AdvancedSettingsService.instance.ensureLoaded(),
       TelegramBackupSettingsService.instance.ensureLoaded(),
     ]);
+  }
+
+  Future<void> _openDailyBudgetPlanSheet() async {
+    final saved = await showDailyBudgetPlanSheet(context);
+    if (!mounted || saved == null) return;
+    _showSnack(
+      saved
+          ? context.l10nTextRead('Daily budget plan saved')
+          : context.l10nTextRead('Daily budget plan removed'),
+    );
   }
 
   Future<void> _checkForUpdates() async {
@@ -1381,6 +1396,52 @@ class _RedesignSettingsPageState extends State<RedesignSettingsPage> {
               //       activeColor: AppColors.primaryLight,
               //     ),
               //   ),
+
+              ValueListenableBuilder<DailyBudgetPlan?>(
+                valueListenable: DailyBudgetService.instance.plan,
+                builder: (context, dailyBudgetPlan, _) {
+                  final hasPlan = dailyBudgetPlan != null;
+                  final isActive = dailyBudgetPlan?.isActive ?? false;
+                  final trailingLabel = hasPlan
+                      ? '${context.l10nText('ETB')} ${formatNumberWithComma(dailyBudgetPlan.amount).replaceFirst(RegExp(r'\.00$'), '')}'
+                      : context.l10nText('Not set');
+                  final subtitle = !hasPlan
+                      ? context.l10nText(
+                          'Set a daily spending limit and calendar target',
+                        )
+                      : !isActive
+                          ? context.l10nText('Paused')
+                          : '${context.l10nText('Alert at')} ${dailyBudgetPlan.normalizedAlertThreshold.round()}% · ${context.l10nText('Shown on calendar')}';
+
+                  return _SettingTile(
+                    icon: Icons.today_rounded,
+                    iconColor: AppColors.incomeSuccess,
+                    title: context.l10nText('Daily Budget Plan'),
+                    subtitle: subtitle,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          trailingLabel,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: isActive
+                                ? AppColors.incomeSuccess
+                                : AppColors.textSecondary(context),
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          AppIcons.chevron_right,
+                          color: AppColors.textTertiary(context),
+                          size: 20,
+                        ),
+                      ],
+                    ),
+                    onTap: _openDailyBudgetPlanSheet,
+                  );
+                },
+              ),
 
               _SettingTile(
                 icon: AppIcons.notifications_outlined,

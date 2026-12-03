@@ -2483,6 +2483,13 @@ class TransactionProvider with ChangeNotifier {
           );
         }
       }
+      try {
+        await _budgetAlertService.checkAndNotifyDailyBudgetAlert();
+      } catch (e) {
+        debugPrint(
+          "debug: Error checking daily budget alert after categorizing: $e",
+        );
+      }
     }
   }
 

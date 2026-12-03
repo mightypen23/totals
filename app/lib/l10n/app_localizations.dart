@@ -2368,6 +2368,32 @@ class AppLocalizations {
     "Connect Telegram bot": "የTelegram ቦትን አገናኝ",
     "Connect your bot": "ቦትዎን ያገናኙ",
     "Back up now": "አሁን ምትኬ ያድርጉ",
+    "Daily Budget Plan": "የዕለታዊ በጀት እቅድ",
+    "Daily Budget": "የዕለታዊ በጀት",
+    "Set a daily spending limit and calendar target":
+        "የዕለታዊ የወጪ ገደብ እና የቀን መቁጠሪያ ግብ ያዘጋጁ",
+    "Set a daily spending limit for budget alerts":
+        "ለበጀት ማንቂያዎች የዕለታዊ የወጪ ገደብ ያዘጋጁ",
+    "Not set": "አልተዘጋጀም",
+    "Paused": "ቆሟል",
+    "Alert at": "ማንቂያ በ",
+    "Shown on calendar": "በቀን መቁጠሪያ ላይ ይታያል",
+    "Daily budget plan saved": "የዕለታዊ በጀት እቅድ ተቀምጧል",
+    "Daily budget plan removed": "የዕለታዊ በጀት እቅድ ተወግዷል",
+    "Enter a valid daily budget amount": "ትክክለኛ የዕለታዊ በጀት መጠን ያስገቡ",
+    "Could not save daily budget plan": "የዕለታዊ በጀት እቅድን ማስቀመጥ አልተቻለም",
+    "Daily spending limit": "የዕለታዊ ወጪ ገደብ",
+    "Notify me when spending reaches": "ወጪው እዚህ ሲደርስ አሳውቀኝ",
+    "Enable daily budget plan": "የዕለታዊ በጀት እቅድን አንቃ",
+    "Budget alerts are currently turned off in Notification settings.":
+        "የበጀት ማንቂያዎች በአሁኑ ጊዜ በማሳወቂያ ቅንብሮች ውስጥ ጠፍተዋል።",
+    "Get notified when spending approaches your daily limit and view in-budget days on the calendar.":
+        "ወጪው ወደ ዕለታዊ ገደብዎ ሲቃረብ ማሳወቂያ ያግኙ እና በቀን መቁጠሪያው ላይ በበጀት ውስጥ ያሉ ቀናትን ይመልከቱ።",
+    "Notify when daily and category budget limits are reached":
+        "የዕለታዊ እና የምድብ በጀት ገደቦች ሲደርሱ አሳውቅ",
+    "In budget": "በበጀት ውስጥ",
+    "Over budget": "ከበጀት በላይ",
+    "over": "በላይ",
   };
 
   static String translate(
